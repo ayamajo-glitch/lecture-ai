@@ -1,0 +1,791 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>講義メモAI — 文字起こし・要約</title>
+<!--
+  使用API: Gemini API (Google AI)
+  モデル: gemini-2.5-flash (音声入力対応・安定版)
+  公式ドキュメント: https://ai.google.dev/gemini-api/docs/models?hl=ja
+  音声処理ドキュメント: https://ai.google.dev/gemini-api/docs/audio
+
+  音声はinlineData(Base64)として直接generateContentに送信。
+  20MB以下の音声ファイルはFiles APIを使わずに直接送れる。
+  参照: https://ai.google.dev/gemini-api/docs/audio
+
+  APIキーはlocalStorageに保存。リポジトリには含めない。
+-->
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --bg: #0f0f11;
+    --surface: #1a1a1f;
+    --surface2: #222228;
+    --border: rgba(255,255,255,0.08);
+    --border-hover: rgba(255,255,255,0.18);
+    --text: #f0f0f4;
+    --text-muted: #888894;
+    --text-dim: #55555f;
+    --accent: #6c63ff;
+    --accent-glow: rgba(108,99,255,0.25);
+    --accent-light: #8b84ff;
+    --success: #34d399;
+    --warn: #fbbf24;
+    --danger: #f87171;
+    --radius: 10px;
+    --radius-lg: 16px;
+  }
+
+  html { font-size: 16px; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Helvetica Neue', 'Hiragino Sans', 'Yu Gothic', sans-serif;
+    min-height: 100dvh;
+    padding: 0 0 80px;
+    line-height: 1.6;
+  }
+
+  /* ─── header ─── */
+  .header {
+    padding: 28px 20px 20px;
+    border-bottom: 0.5px solid var(--border);
+    background: var(--bg);
+    position: sticky;
+    top: 0;
+    z-index: 10;
+  }
+  .header-inner { max-width: 680px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; }
+  .logo { font-size: 17px; font-weight: 600; letter-spacing: -0.3px; }
+  .logo span { color: var(--accent-light); }
+  .api-btn {
+    font-size: 12px;
+    padding: 6px 14px;
+    border-radius: 100px;
+    border: 0.5px solid var(--border-hover);
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .api-btn:hover { background: var(--surface2); color: var(--text); }
+
+  /* ─── main ─── */
+  .main { max-width: 680px; margin: 0 auto; padding: 28px 20px 0; }
+
+  /* ─── API key modal ─── */
+  .modal-overlay {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.7);
+    display: flex; align-items: flex-end; justify-content: center;
+    z-index: 100; padding: 20px;
+    backdrop-filter: blur(4px);
+  }
+  .modal-overlay.hidden { display: none; }
+  .modal {
+    background: var(--surface);
+    border: 0.5px solid var(--border-hover);
+    border-radius: var(--radius-lg);
+    padding: 28px 24px 24px;
+    width: 100%; max-width: 480px;
+    animation: slideUp 0.2s ease;
+  }
+  @keyframes slideUp { from { transform: translateY(20px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+  .modal h2 { font-size: 16px; font-weight: 600; margin-bottom: 6px; }
+  .modal p { font-size: 13px; color: var(--text-muted); margin-bottom: 18px; line-height: 1.6; }
+  .modal a { color: var(--accent-light); text-decoration: none; }
+  .modal a:hover { text-decoration: underline; }
+  .input-wrap { position: relative; margin-bottom: 14px; }
+  .input-wrap input {
+    width: 100%; padding: 12px 44px 12px 14px;
+    background: var(--bg);
+    border: 0.5px solid var(--border-hover);
+    border-radius: var(--radius);
+    color: var(--text);
+    font-size: 14px;
+    font-family: 'SF Mono', 'Fira Code', monospace;
+    outline: none;
+    letter-spacing: 0.5px;
+  }
+  .input-wrap input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-glow); }
+  .toggle-vis {
+    position: absolute; right: 12px; top: 50%; transform: translateY(-50%);
+    background: none; border: none; cursor: pointer;
+    color: var(--text-dim); font-size: 14px; padding: 4px;
+  }
+  .modal-actions { display: flex; gap: 10px; }
+  .btn-primary {
+    flex: 1; padding: 12px;
+    background: var(--accent); color: #fff;
+    border: none; border-radius: var(--radius); font-size: 14px; font-weight: 600;
+    cursor: pointer; transition: opacity 0.15s;
+  }
+  .btn-primary:hover { opacity: 0.85; }
+  .btn-ghost {
+    padding: 12px 18px;
+    background: none; color: var(--text-muted);
+    border: 0.5px solid var(--border-hover); border-radius: var(--radius); font-size: 14px;
+    cursor: pointer; transition: all 0.15s;
+  }
+  .btn-ghost:hover { background: var(--surface2); color: var(--text); }
+  .modal-note { margin-top: 14px; font-size: 12px; color: var(--text-dim); display: flex; align-items: center; gap: 6px; }
+
+  /* ─── no-key banner ─── */
+  .banner {
+    background: var(--surface);
+    border: 0.5px solid var(--border);
+    border-left: 3px solid var(--warn);
+    border-radius: var(--radius);
+    padding: 14px 16px;
+    margin-bottom: 22px;
+    display: flex; align-items: center; gap: 12px;
+  }
+  .banner.hidden { display: none; }
+  .banner p { font-size: 13px; color: var(--text-muted); flex: 1; }
+  .banner button {
+    font-size: 12px; padding: 7px 14px;
+    background: var(--accent); color: #fff;
+    border: none; border-radius: 100px; cursor: pointer; white-space: nowrap;
+    font-weight: 600;
+  }
+
+  /* ─── form card ─── */
+  .card {
+    background: var(--surface);
+    border: 0.5px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 24px;
+    margin-bottom: 16px;
+  }
+  .field { margin-bottom: 18px; }
+  .field:last-child { margin-bottom: 0; }
+  .field label { display: block; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.7px; color: var(--text-muted); margin-bottom: 8px; }
+  .field input[type="text"] {
+    width: 100%; padding: 11px 14px;
+    background: var(--bg);
+    border: 0.5px solid var(--border-hover);
+    border-radius: var(--radius);
+    color: var(--text); font-size: 15px; outline: none;
+  }
+  .field input[type="text"]:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-glow); }
+  .field input[type="text"]::placeholder { color: var(--text-dim); }
+
+  /* ─── file drop ─── */
+  .file-zone {
+    border: 1.5px dashed var(--border-hover);
+    border-radius: var(--radius);
+    padding: 28px 16px;
+    text-align: center;
+    cursor: pointer;
+    transition: all 0.15s;
+    position: relative;
+    background: var(--bg);
+  }
+  .file-zone:hover, .file-zone.drag-over { border-color: var(--accent); background: var(--accent-glow); }
+  .file-zone input[type="file"] { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%; }
+  .file-icon { font-size: 30px; margin-bottom: 8px; }
+  .file-zone .primary-text { font-size: 14px; color: var(--text); margin-bottom: 4px; }
+  .file-zone .sub-text { font-size: 12px; color: var(--text-dim); }
+  .file-selected-name { margin-top: 10px; font-size: 13px; color: var(--success); font-weight: 500; }
+  .file-size-warn { margin-top: 6px; font-size: 12px; color: var(--warn); }
+
+  /* ─── recording ─── */
+  .rec-area { margin-top: 14px; }
+  .rec-divider { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+  .rec-divider::before, .rec-divider::after { content: ''; flex: 1; height: 0.5px; background: var(--border); }
+  .rec-divider span { font-size: 11px; color: var(--text-dim); letter-spacing: 0.5px; }
+  .rec-row { display: flex; align-items: center; gap: 12px; }
+  .rec-btn {
+    display: flex; align-items: center; gap: 8px;
+    padding: 10px 18px;
+    border-radius: 100px;
+    border: 0.5px solid var(--border-hover);
+    background: var(--surface2);
+    color: var(--text);
+    cursor: pointer; font-size: 13px; font-weight: 500;
+    transition: all 0.15s;
+  }
+  .rec-btn:hover { border-color: var(--danger); }
+  .rec-btn.recording { border-color: var(--danger); background: rgba(248,113,113,0.1); color: var(--danger); }
+  .rec-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--danger); }
+  .rec-dot.pulse { animation: dotPulse 1s infinite; }
+  @keyframes dotPulse { 0%,100%{opacity:1;} 50%{opacity:0.3;} }
+  .rec-timer { font-size: 13px; color: var(--text-muted); font-family: 'SF Mono', monospace; }
+
+  /* ─── run button ─── */
+  .run-btn {
+    width: 100%; padding: 15px;
+    background: var(--accent);
+    color: #fff; border: none;
+    border-radius: var(--radius); font-size: 16px; font-weight: 700;
+    cursor: pointer; transition: all 0.15s;
+    letter-spacing: 0.2px;
+    margin-bottom: 24px;
+  }
+  .run-btn:hover:not(:disabled) { opacity: 0.85; transform: translateY(-1px); }
+  .run-btn:active:not(:disabled) { transform: translateY(0); }
+  .run-btn:disabled { opacity: 0.35; cursor: not-allowed; transform: none; }
+
+  /* ─── progress ─── */
+  .progress-card {
+    background: var(--surface);
+    border: 0.5px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 20px 24px;
+    margin-bottom: 16px;
+    display: none;
+  }
+  .progress-card.visible { display: block; }
+  .progress-title { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.7px; color: var(--text-dim); margin-bottom: 16px; }
+  .step-list { display: flex; flex-direction: column; gap: 0; }
+  .step-item { display: flex; align-items: center; gap: 14px; padding: 10px 0; border-bottom: 0.5px solid var(--border); }
+  .step-item:last-child { border-bottom: none; }
+  .step-icon { width: 28px; height: 28px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 13px; flex-shrink: 0; background: var(--surface2); color: var(--text-dim); }
+  .step-icon.active { background: var(--accent-glow); color: var(--accent-light); animation: iconPulse 1.2s infinite; }
+  .step-icon.done { background: rgba(52,211,153,0.15); color: var(--success); }
+  .step-icon.error { background: rgba(248,113,113,0.15); color: var(--danger); }
+  @keyframes iconPulse { 0%,100%{box-shadow:0 0 0 0 var(--accent-glow);} 50%{box-shadow:0 0 0 6px transparent;} }
+  .step-label { font-size: 14px; color: var(--text-muted); }
+  .step-label.active { color: var(--text); }
+  .step-label.done { color: var(--text-muted); }
+
+  /* ─── result cards ─── */
+  .result-card {
+    background: var(--surface);
+    border: 0.5px solid var(--border);
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+    margin-bottom: 14px;
+  }
+  .result-header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 14px 18px;
+    background: var(--surface2);
+    border-bottom: 0.5px solid var(--border);
+  }
+  .result-header h3 { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.6px; color: var(--text-muted); }
+  .copy-btn {
+    font-size: 12px; padding: 6px 14px;
+    border-radius: 100px;
+    border: 0.5px solid var(--border-hover);
+    background: transparent; color: var(--text-muted);
+    cursor: pointer; transition: all 0.15s; white-space: nowrap;
+  }
+  .copy-btn:hover { background: var(--surface); color: var(--text); border-color: var(--text-muted); }
+  .copy-btn.copied { color: var(--success); border-color: var(--success); }
+  .result-body { padding: 18px; max-height: 380px; overflow-y: auto; }
+  .result-body p { font-size: 14px; line-height: 1.8; color: var(--text); white-space: pre-wrap; word-break: break-word; }
+
+  /* ─── skeleton ─── */
+  .skeleton { background: var(--surface2); border-radius: 4px; height: 14px; margin-bottom: 10px; animation: skeleton 1.4s infinite; }
+  @keyframes skeleton { 0%,100%{opacity:0.5;} 50%{opacity:1;} }
+
+  /* ─── error ─── */
+  .error-box {
+    background: rgba(248,113,113,0.08);
+    border: 0.5px solid rgba(248,113,113,0.3);
+    border-radius: var(--radius);
+    padding: 14px 16px;
+    font-size: 13px;
+    color: var(--danger);
+    margin-bottom: 14px;
+    display: none;
+  }
+  .error-box.visible { display: block; }
+
+  /* ─── footer note ─── */
+  .footer-note {
+    margin-top: 32px;
+    padding: 16px;
+    border-top: 0.5px solid var(--border);
+    font-size: 11px;
+    color: var(--text-dim);
+    line-height: 1.8;
+  }
+  .footer-note a { color: var(--text-dim); text-decoration: underline; }
+</style>
+</head>
+<body>
+
+<!-- ─── API Key Modal ─── -->
+<div class="modal-overlay hidden" id="modal-overlay">
+  <div class="modal">
+    <h2>Gemini APIキーを設定</h2>
+    <p>
+      APIキーはこのデバイスの <strong>localStorage</strong> にのみ保存されます。<br>
+      サーバーやリポジトリには一切送信されません。<br>
+      <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">→ Google AI Studio でキーを取得</a>
+    </p>
+    <div class="input-wrap">
+      <input type="password" id="api-key-input" placeholder="AIza..." autocomplete="off" spellcheck="false" />
+      <button class="toggle-vis" id="toggle-vis" onclick="toggleVis()" aria-label="表示切替">👁</button>
+    </div>
+    <div class="modal-actions">
+      <button class="btn-primary" onclick="saveKey()">保存して使いはじめる</button>
+      <button class="btn-ghost" onclick="closeModal()">キャンセル</button>
+    </div>
+    <p class="modal-note">
+      🔒 APIキーはブラウザ外に出ません。GitHubリポジトリに含まれることもありません。
+    </p>
+  </div>
+</div>
+
+<!-- ─── Header ─── -->
+<header class="header">
+  <div class="header-inner">
+    <div class="logo">講義メモ<span>AI</span></div>
+    <button class="api-btn" onclick="openModal()">APIキー設定</button>
+  </div>
+</header>
+
+<main class="main">
+
+  <!-- No Key Banner -->
+  <div class="banner" id="no-key-banner">
+    <p>Gemini APIキーが未設定です。まずキーを登録してください。</p>
+    <button onclick="openModal()">設定する</button>
+  </div>
+
+  <!-- Form Card -->
+  <div class="card">
+    <div class="field">
+      <label>講義名（任意）</label>
+      <input type="text" id="lecture-name" placeholder="例：機械学習入門 第3回" />
+    </div>
+
+    <div class="field">
+      <label>音声ファイル</label>
+      <div class="file-zone" id="file-zone">
+        <input type="file" id="audio-file" accept="audio/*,video/mp4,video/webm" />
+        <div class="file-icon">🎙️</div>
+        <p class="primary-text">タップしてファイルを選択</p>
+        <p class="sub-text">MP3 / M4A / WAV / OGG / MP4 対応 ・ 推奨20MB以下</p>
+        <p class="file-selected-name" id="file-name" style="display:none;"></p>
+        <p class="file-size-warn" id="file-size-warn" style="display:none;"></p>
+      </div>
+
+      <!-- ブラウザ録音 -->
+      <div class="rec-area">
+        <div class="rec-divider"><span>または ブラウザで録音</span></div>
+        <div class="rec-row">
+          <button class="rec-btn" id="rec-btn" onclick="toggleRecording()">
+            <span class="rec-dot" id="rec-dot"></span>
+            <span id="rec-label">録音開始</span>
+          </button>
+          <span class="rec-timer" id="rec-timer"></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <button class="run-btn" id="run-btn" disabled onclick="runAnalysis()">
+    文字起こし・要約を生成する
+  </button>
+
+  <!-- Error -->
+  <div class="error-box" id="error-box"></div>
+
+  <!-- Progress -->
+  <div class="progress-card" id="progress-card">
+    <p class="progress-title">処理中</p>
+    <div class="step-list">
+      <div class="step-item">
+        <div class="step-icon" id="icon-transcribe">1</div>
+        <span class="step-label" id="label-transcribe">音声を文字起こし中…</span>
+      </div>
+      <div class="step-item">
+        <div class="step-icon" id="icon-summarize">2</div>
+        <span class="step-label" id="label-summarize">要約を生成中…</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Results -->
+  <div id="results"></div>
+
+  <!-- Footer -->
+  <div class="footer-note">
+    <strong>技術仕様</strong><br>
+    モデル: <code>gemini-2.5-flash</code>（音声・テキスト入力対応・安定版）<br>
+    音声処理: Base64インライン送信（20MB以下）/ generateContent API<br>
+    参照: <a href="https://ai.google.dev/gemini-api/docs/models?hl=ja" target="_blank">Gemini モデル一覧</a> ·
+          <a href="https://ai.google.dev/gemini-api/docs/audio" target="_blank">音声処理ドキュメント</a><br>
+    APIキーの保存先: ブラウザ localStorage のみ（サーバー・リポジトリ不使用）
+  </div>
+
+</main>
+
+<script>
+// ──────────────────────────────────────────
+// APIキー管理
+// ──────────────────────────────────────────
+const KEY_STORAGE = 'lecture_ai_gemini_key';
+
+function getKey() { return localStorage.getItem(KEY_STORAGE) || ''; }
+
+function saveKey() {
+  const val = document.getElementById('api-key-input').value.trim();
+  if (!val.startsWith('AIza')) {
+    alert('APIキーは "AIza" から始まる形式です。確認してください。');
+    return;
+  }
+  localStorage.setItem(KEY_STORAGE, val);
+  closeModal();
+  updateBanner();
+  updateRunBtn();
+}
+
+function openModal() {
+  const key = getKey();
+  const inp = document.getElementById('api-key-input');
+  inp.value = key;
+  inp.type = 'password';
+  document.getElementById('modal-overlay').classList.remove('hidden');
+}
+
+function closeModal() {
+  document.getElementById('modal-overlay').classList.add('hidden');
+}
+
+function toggleVis() {
+  const inp = document.getElementById('api-key-input');
+  inp.type = inp.type === 'password' ? 'text' : 'password';
+}
+
+function updateBanner() {
+  const banner = document.getElementById('no-key-banner');
+  banner.classList.toggle('hidden', !!getKey());
+}
+
+document.getElementById('modal-overlay').addEventListener('click', function(e) {
+  if (e.target === this) closeModal();
+});
+
+// ──────────────────────────────────────────
+// ファイル選択
+// ──────────────────────────────────────────
+let selectedBlob = null;
+let selectedMime = '';
+let selectedName = '';
+
+const MAX_SIZE = 20 * 1024 * 1024; // 20MB
+
+document.getElementById('audio-file').addEventListener('change', function(e) {
+  const f = e.target.files[0];
+  if (!f) return;
+  handleFile(f);
+});
+
+const fz = document.getElementById('file-zone');
+fz.addEventListener('dragover', e => { e.preventDefault(); fz.classList.add('drag-over'); });
+fz.addEventListener('dragleave', () => fz.classList.remove('drag-over'));
+fz.addEventListener('drop', e => {
+  e.preventDefault();
+  fz.classList.remove('drag-over');
+  const f = e.dataTransfer.files[0];
+  if (f) handleFile(f);
+});
+
+function handleFile(f) {
+  selectedBlob = f;
+  selectedMime = f.type || 'audio/mpeg';
+  selectedName = f.name;
+  recStop(); // 録音中なら停止
+
+  const nameEl = document.getElementById('file-name');
+  const warnEl = document.getElementById('file-size-warn');
+  nameEl.textContent = '✓ ' + f.name + ' (' + formatBytes(f.size) + ')';
+  nameEl.style.display = 'block';
+
+  if (f.size > MAX_SIZE) {
+    warnEl.textContent = '⚠ 20MBを超えています。大きいファイルはエラーになる場合があります。';
+    warnEl.style.display = 'block';
+  } else {
+    warnEl.style.display = 'none';
+  }
+  updateRunBtn();
+}
+
+function formatBytes(b) {
+  if (b < 1024 * 1024) return (b / 1024).toFixed(1) + ' KB';
+  return (b / 1024 / 1024).toFixed(1) + ' MB';
+}
+
+// ──────────────────────────────────────────
+// ブラウザ録音
+// ──────────────────────────────────────────
+let mediaRecorder = null;
+let recChunks = [];
+let recInterval = null;
+let recSec = 0;
+let isRecording = false;
+
+async function toggleRecording() {
+  if (isRecording) {
+    recStop();
+  } else {
+    await recStart();
+  }
+}
+
+async function recStart() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    mediaRecorder = new MediaRecorder(stream);
+    recChunks = [];
+    mediaRecorder.ondataavailable = e => { if (e.data.size > 0) recChunks.push(e.data); };
+    mediaRecorder.onstop = () => {
+      const mime = mediaRecorder.mimeType || 'audio/webm';
+      const blob = new Blob(recChunks, { type: mime });
+      selectedBlob = blob;
+      selectedMime = mime;
+      selectedName = '録音_' + new Date().toISOString().slice(0,19).replace('T','_') + '.webm';
+
+      const nameEl = document.getElementById('file-name');
+      nameEl.textContent = '✓ ' + selectedName + ' (' + formatBytes(blob.size) + ')';
+      nameEl.style.display = 'block';
+      document.getElementById('file-size-warn').style.display = 'none';
+      updateRunBtn();
+
+      stream.getTracks().forEach(t => t.stop());
+    };
+    mediaRecorder.start(500);
+    isRecording = true;
+    recSec = 0;
+    updateRecUI();
+    recInterval = setInterval(() => { recSec++; updateRecUI(); }, 1000);
+  } catch(e) {
+    alert('マイクへのアクセスが拒否されました。ブラウザの設定を確認してください。');
+  }
+}
+
+function recStop() {
+  if (!isRecording) return;
+  clearInterval(recInterval);
+  mediaRecorder && mediaRecorder.state !== 'inactive' && mediaRecorder.stop();
+  isRecording = false;
+  updateRecUI();
+}
+
+function updateRecUI() {
+  const btn = document.getElementById('rec-btn');
+  const dot = document.getElementById('rec-dot');
+  const label = document.getElementById('rec-label');
+  const timer = document.getElementById('rec-timer');
+  if (isRecording) {
+    btn.classList.add('recording');
+    dot.classList.add('pulse');
+    label.textContent = '録音停止';
+    const m = String(Math.floor(recSec / 60)).padStart(2, '0');
+    const s = String(recSec % 60).padStart(2, '0');
+    timer.textContent = m + ':' + s;
+  } else {
+    btn.classList.remove('recording');
+    dot.classList.remove('pulse');
+    label.textContent = '録音開始';
+    timer.textContent = '';
+  }
+}
+
+// ──────────────────────────────────────────
+// Run button
+// ──────────────────────────────────────────
+function updateRunBtn() {
+  const btn = document.getElementById('run-btn');
+  btn.disabled = !(selectedBlob && getKey());
+}
+
+// ──────────────────────────────────────────
+// Base64 変換
+// ──────────────────────────────────────────
+function blobToBase64(blob) {
+  return new Promise((res, rej) => {
+    const reader = new FileReader();
+    reader.onload = () => res(reader.result.split(',')[1]);
+    reader.onerror = () => rej(new Error('ファイル読み込み失敗'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+// ──────────────────────────────────────────
+// Gemini API 呼び出し
+// 参照: https://ai.google.dev/gemini-api/docs/audio
+// モデル: gemini-2.5-flash (音声入力対応・安定版)
+// ──────────────────────────────────────────
+async function callGemini(parts) {
+  const apiKey = getKey();
+  const model = 'gemini-2.5-flash';
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [{ parts }],
+      generationConfig: { temperature: 0.2 }
+    })
+  });
+
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({}));
+    const msg = err.error?.message || `HTTP ${resp.status}`;
+    throw new Error(msg);
+  }
+
+  const data = await resp.json();
+  const text = data.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('') || '';
+  if (!text) throw new Error('APIからテキストが返りませんでした。音声形式を確認してください。');
+  return text;
+}
+
+// ──────────────────────────────────────────
+// メイン処理
+// ──────────────────────────────────────────
+function setStep(id, state) {
+  const icon = document.getElementById('icon-' + id);
+  const label = document.getElementById('label-' + id);
+  const labels = {
+    transcribe: { wait: '音声を文字起こし中…', done: '文字起こし 完了', error: '文字起こし エラー' },
+    summarize: { wait: '要約を生成中…', done: '要約 完了', error: '要約 エラー' }
+  };
+  icon.className = 'step-icon ' + state;
+  label.className = 'step-label ' + state;
+  if (state === 'done') { icon.textContent = '✓'; label.textContent = labels[id].done; }
+  else if (state === 'error') { icon.textContent = '✕'; label.textContent = labels[id].error; }
+  else if (state === 'active') { icon.textContent = '⋯'; label.textContent = labels[id].wait; }
+}
+
+function skeleton(n) {
+  return Array.from({length: n}, (_,i) => `<div class="skeleton" style="width:${65+Math.random()*30}%;"></div>`).join('');
+}
+
+function renderCard(id, title, content, loading) {
+  return `
+  <div class="result-card" id="card-${id}">
+    <div class="result-header">
+      <h3>${title}</h3>
+      <button class="copy-btn" id="copy-${id}" onclick="copyResult('${id}')">コピー</button>
+    </div>
+    <div class="result-body" id="body-${id}">
+      ${loading ? skeleton(6) : `<p>${escHtml(content)}</p>`}
+    </div>
+  </div>`;
+}
+
+function escHtml(s) {
+  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+function copyResult(id) {
+  const body = document.getElementById('body-' + id);
+  const p = body.querySelector('p');
+  const text = p ? p.textContent : body.textContent;
+  navigator.clipboard.writeText(text.trim()).then(() => {
+    const btn = document.getElementById('copy-' + id);
+    btn.textContent = 'コピー済み ✓';
+    btn.classList.add('copied');
+    setTimeout(() => { btn.textContent = 'コピー'; btn.classList.remove('copied'); }, 2500);
+  });
+}
+
+function showError(msg) {
+  const el = document.getElementById('error-box');
+  el.textContent = '⚠ ' + msg;
+  el.classList.add('visible');
+}
+
+function clearError() {
+  document.getElementById('error-box').classList.remove('visible');
+}
+
+async function runAnalysis() {
+  if (!selectedBlob || !getKey()) return;
+
+  clearError();
+  const runBtn = document.getElementById('run-btn');
+  runBtn.disabled = true;
+  runBtn.textContent = '処理中…';
+
+  const lectureName = document.getElementById('lecture-name').value.trim();
+  const context = lectureName ? `講義名：${lectureName}` : '';
+
+  document.getElementById('progress-card').classList.add('visible');
+  document.getElementById('results').innerHTML = '';
+  setStep('transcribe', 'active');
+  setStep('summarize', '');
+
+  // Step 1: 文字起こし
+  let transcript = '';
+  try {
+    const b64 = await blobToBase64(selectedBlob);
+    const prompt = [
+      context ? context + '\n\n' : '',
+      '以下の音声を文字起こししてください。',
+      '・話し言葉をそのまま書き起こす',
+      '・句読点を適切に入れる',
+      '・余計なコメント・前置きは不要、文字起こし本文のみ出力'
+    ].join('\n');
+
+    transcript = await callGemini([
+      { text: prompt },
+      { inline_data: { mime_type: selectedMime, data: b64 } }
+    ]);
+    setStep('transcribe', 'done');
+  } catch(e) {
+    setStep('transcribe', 'error');
+    showError('文字起こし失敗: ' + e.message);
+    runBtn.disabled = false;
+    runBtn.textContent = '再度生成する';
+    return;
+  }
+
+  // 文字起こし表示
+  document.getElementById('results').innerHTML = renderCard('transcript', '📝 文字起こし', transcript, false);
+
+  // Step 2: 要約
+  setStep('summarize', 'active');
+  document.getElementById('results').innerHTML += renderCard('summary', '✨ 要約', '', true);
+
+  let summary = '';
+  try {
+    const sumPrompt = `${context ? context + '\n\n' : ''}以下は大学講義の文字起こしです。日本語で以下の形式で出力してください。
+
+【要約】
+（講義の内容を3〜5文で簡潔にまとめる）
+
+【要点】
+・（重要な点1）
+・（重要な点2）
+・（重要な点3）
+・（あれば4）
+・（あれば5）
+
+---
+文字起こし：
+${transcript}`;
+
+    summary = await callGemini([{ text: sumPrompt }]);
+    setStep('summarize', 'done');
+  } catch(e) {
+    setStep('summarize', 'error');
+    showError('要約失敗: ' + e.message);
+  }
+
+  document.getElementById('body-summary').innerHTML = `<p>${escHtml(summary)}</p>`;
+
+  runBtn.disabled = false;
+  runBtn.textContent = '再度生成する';
+}
+
+// ──────────────────────────────────────────
+// 初期化
+// ──────────────────────────────────────────
+(function init() {
+  updateBanner();
+  updateRunBtn();
+  if (!getKey()) openModal();
+})();
+</script>
+</body>
+</html>
